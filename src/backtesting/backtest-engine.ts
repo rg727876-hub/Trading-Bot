@@ -1,34 +1,31 @@
 import { Decimal } from 'decimal.js';
 
-import { calculateMaximumDrawdown } from '../analytics/drawdown.js';
+import {
+  calculateMaximumDrawdown,
+  calculateMaximumDrawdownPercent,
+} from '../analytics/drawdown.js';
 import { calculatePerformanceMetrics, type PerformanceMetrics } from '../analytics/metrics.js';
+import { EntryPlanner, type EntryPlanConfig } from '../execution/entry-planner.js';
 import {
   PaperTradingEngine,
   type PaperTrade,
   type PaperTradingConfig,
 } from '../execution/paper-trading.js';
 import type { Candle } from '../market/candle.js';
-import {
-  calculateFixedPercentageStopLoss,
-  calculateRiskRewardTakeProfit,
-} from '../risk/protective-prices.js';
-import { calculatePositionSize } from '../risk/position-sizing.js';
-import { RiskManager } from '../risk/risk-manager.js';
-import type { Strategy } from '../strategies/strategy.js';
+import type { Signal, Strategy } from '../strategies/strategy.js';
 
-export interface BacktestConfig extends PaperTradingConfig {
-  maxOpenPositions: number;
-  riskPerTrade: Decimal.Value;
-  riskReward: Decimal.Value;
-  stopLossPercentage: Decimal.Value;
-}
+export interface BacktestConfig extends PaperTradingConfig, EntryPlanConfig {}
 
 export interface BacktestResult {
   equityCurve: Decimal[];
   finalBalance: Decimal;
   initialBalance: Decimal;
   maxDrawdown: Decimal;
+  /** Largest peak-to-trough equity decline, as a percentage of the peak. */
+  maxDrawdownPercent: Decimal;
   metrics: PerformanceMetrics;
+  /** (final − initial) / initial × 100. */
+  totalReturnPercent: Decimal;
   trades: readonly PaperTrade[];
 }
 
@@ -44,35 +41,31 @@ export class BacktestDataError extends Error {
  * opening price. This makes future candle data unavailable to strategy logic.
  */
 export class BacktestEngine {
-  private readonly config: BacktestConfig;
-  private readonly riskManager: RiskManager;
+  private readonly planner: EntryPlanner;
 
   public constructor(
     private readonly strategy: Strategy,
-    config: BacktestConfig,
+    private readonly config: BacktestConfig,
   ) {
-    this.config = config;
-    this.riskManager = new RiskManager({
-      maxOpenPositions: config.maxOpenPositions,
-      riskPerTrade: config.riskPerTrade,
-    });
+    this.planner = new EntryPlanner(config);
   }
 
   public run(candles: readonly Candle[]): BacktestResult {
     assertValidDataset(candles);
     const paper = new PaperTradingEngine(this.config);
     const equityCurve: Decimal[] = [];
+    const signalAt = this.createSignalSource(candles);
 
     for (let index = 0; index < candles.length; index += 1) {
       const candle = candles[index] as Candle;
-      const protectiveExit = paper.processCandle(candle);
-      if (protectiveExit !== undefined) {
+      if (paper.processCandle(candle) !== undefined) {
         equityCurve.push(paper.balance);
         continue;
       }
 
       if (index > 0) {
-        const signal = this.strategy.evaluate(candles.slice(0, index));
+        // Signal from candles[0..index−1], executed at this candle's open.
+        const signal = signalAt(index - 1);
         if (signal.action === 'SELL' && paper.position !== undefined) {
           paper.closePosition({
             price: candle.open,
@@ -82,10 +75,12 @@ export class BacktestEngine {
         }
         if (signal.action === 'BUY' && paper.position === undefined) {
           this.openRiskApprovedPosition(paper, signal, candle);
+          // The rest of the entry candle can already hit the stop or target.
+          paper.processCandle(candle);
         }
       }
 
-      equityCurve.push(calculateEquity(paper, candle));
+      equityCurve.push(paper.equity(candle.close));
     }
 
     const finalCandle = candles[candles.length - 1];
@@ -98,58 +93,39 @@ export class BacktestEngine {
       equityCurve.push(paper.balance);
     }
 
+    const initialBalance = new Decimal(this.config.initialBalance);
     const trades = paper.trades;
     return {
       equityCurve,
       finalBalance: paper.balance,
-      initialBalance: new Decimal(this.config.initialBalance),
+      initialBalance,
       maxDrawdown: calculateMaximumDrawdown(equityCurve),
+      maxDrawdownPercent: calculateMaximumDrawdownPercent(equityCurve),
       metrics: calculatePerformanceMetrics(trades),
+      totalReturnPercent: initialBalance.isZero()
+        ? new Decimal(0)
+        : paper.balance.minus(initialBalance).div(initialBalance).mul(100),
       trades,
     };
   }
 
-  private openRiskApprovedPosition(
-    paper: PaperTradingEngine,
-    signal: ReturnType<Strategy['evaluate']>,
-    candle: Candle,
-  ): void {
-    const stopLoss = calculateFixedPercentageStopLoss({
-      entryPrice: candle.open,
-      percentage: this.config.stopLossPercentage,
-      side: 'BUY',
-    });
-    const takeProfit = calculateRiskRewardTakeProfit({
-      entryPrice: candle.open,
-      riskReward: this.config.riskReward,
-      side: 'BUY',
-      stopLoss,
-    });
-    const quantity = calculatePositionSize({
-      capital: paper.balance,
-      entryPrice: candle.open,
-      riskPerTrade: this.config.riskPerTrade,
-      stopLoss,
-    });
-    const validation = this.riskManager.validate({
+  /** Uses the strategy's O(n) series when available, else evaluates each prefix. */
+  private createSignalSource(candles: readonly Candle[]): (index: number) => Signal {
+    const series = this.strategy.evaluateSeries?.(candles);
+    if (series !== undefined) return (index) => series[index] as Signal;
+    return (index) => this.strategy.evaluate(candles.slice(0, index + 1));
+  }
+
+  private openRiskApprovedPosition(paper: PaperTradingEngine, signal: Signal, candle: Candle) {
+    const plan = this.planner.plan({
       availableBalance: paper.balance,
       botStatus: 'RUNNING',
       entryPrice: candle.open,
       openPositions: paper.openPositionCount,
-      quantity,
       signal,
-      stopLoss,
-    });
-
-    if (!validation.approved) return;
-    paper.openPosition({
-      entryPrice: candle.open,
-      quantity,
-      stopLoss,
-      symbol: signal.symbol,
-      takeProfit,
       timestamp: candle.timestamp,
     });
+    if (plan.approved) paper.openPosition(plan.order);
   }
 }
 
@@ -164,11 +140,4 @@ function assertValidDataset(candles: readonly Candle[]): void {
       throw new BacktestDataError('Backtest candles must belong to one market and timeframe.');
     }
   }
-}
-
-function calculateEquity(paper: PaperTradingEngine, candle: Candle): Decimal {
-  const position = paper.position;
-  return position === undefined
-    ? paper.balance
-    : paper.balance.plus(position.quantity.mul(candle.close));
 }
