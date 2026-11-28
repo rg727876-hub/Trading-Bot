@@ -20,7 +20,8 @@ export interface BacktestResultPersistenceInput {
   losingTrades: number;
   maxDrawdown: string;
   netPnl: string;
-  profitFactor: string;
+  /** Null when there are no losing trades (the ratio is undefined, not zero). */
+  profitFactor: string | null;
   startDate: Date;
   strategyId: string;
   symbol: string;
@@ -62,8 +63,7 @@ export async function persistBacktestResult(
     losingTrades: metrics.losingTrades,
     maxDrawdown: input.result.maxDrawdown.toString(),
     netPnl: metrics.netPnl.toString(),
-    // Prisma stores a required decimal; zero makes no-loss backtests explicit.
-    profitFactor: (metrics.profitFactor ?? new Decimal(0)).toString(),
+    profitFactor: metrics.profitFactor?.toString() ?? null,
     startDate: input.startDate,
     strategyId: input.strategyId,
     symbol: input.symbol,

@@ -136,7 +136,7 @@ model BacktestResult {
   winRate        Decimal  @db.Decimal(10, 6)
   netPnl         Decimal  @db.Decimal(30, 10)
   maxDrawdown    Decimal  @db.Decimal(30, 10)
-  profitFactor   Decimal  @db.Decimal(30, 10)
+  profitFactor   Decimal? @db.Decimal(30, 10)
   averageWin     Decimal  @db.Decimal(30, 10)
   averageLoss    Decimal  @db.Decimal(30, 10)
   createdAt      DateTime @default(now())
