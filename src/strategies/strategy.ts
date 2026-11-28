@@ -10,5 +10,11 @@ export interface Signal {
 }
 
 export interface Strategy {
+  /** Signal for the latest candle, using only the candles given. */
   evaluate(candles: readonly Candle[]): Signal;
+  /**
+   * Optional O(n) path for backtests: element `i` must equal
+   * `evaluate(candles.slice(0, i + 1))`, so it never uses future candles.
+   */
+  evaluateSeries?(candles: readonly Candle[]): Signal[];
 }

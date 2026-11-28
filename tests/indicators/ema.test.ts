@@ -3,8 +3,18 @@ import { describe, expect, it } from 'vitest';
 import { IndicatorInputError, calculateEma } from '../../src/indicators/ema.js';
 
 describe('calculateEma', () => {
-  it('calculates an EMA seeded with the first price', () => {
-    expect(calculateEma(['10', '11', '12'], 3).map(String)).toEqual(['10', '10.5', '11.25']);
+  it('seeds the EMA with the SMA of the first period and leaves warm-up entries undefined', () => {
+    // seed = (10 + 11 + 12) / 3 = 11; next = (13 − 11) × 0.5 + 11 = 12
+    expect(calculateEma(['10', '11', '12', '13'], 3).map(String)).toEqual([
+      'undefined',
+      'undefined',
+      '11',
+      '12',
+    ]);
+  });
+
+  it('returns only warm-up entries when there is less data than the period', () => {
+    expect(calculateEma(['10', '11'], 3)).toEqual([undefined, undefined]);
   });
 
   it('returns an empty result for an empty price series', () => {
@@ -12,7 +22,7 @@ describe('calculateEma', () => {
   });
 
   it('preserves constant prices', () => {
-    expect(calculateEma(['100', '100', '100'], 2).map(String)).toEqual(['100', '100', '100']);
+    expect(calculateEma(['100', '100', '100'], 2).map(String)).toEqual(['undefined', '100', '100']);
   });
 
   it.each([0, -1, 1.5])('rejects an invalid period: %s', (period) => {
