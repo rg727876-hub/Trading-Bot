@@ -1,8 +1,9 @@
 # Dashboard
 
 The React + Vite dashboard lives in `frontend/`. It displays only paper-trading state from the
-local API: bot status, virtual balance/equity, P&L, win rate, drawdown, positions, recent trades,
-the latest market price, and a candlestick chart when historical candles are available.
+local API: bot status, virtual balance, mark-to-market equity, P&L, win rate, max drawdown
+(absolute and %), the latest signal, positions, recent trades, the latest market price, and a
+candlestick chart for the configured symbol and timeframe. It refreshes every 30 seconds.
 
 ```bash
 npm --prefix frontend install
