@@ -1,21 +1,29 @@
 import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
 import { z } from 'zod';
 
+import { calculateMaximumDrawdownPercent } from '../analytics/drawdown.js';
 import { calculatePerformanceMetrics } from '../analytics/metrics.js';
 import { BacktestEngine } from '../backtesting/backtest-engine.js';
-import { PaperTradingEngine } from '../execution/paper-trading.js';
+import { defaultMarket, defaultTradingSettings } from '../config/defaults.js';
+import type { TradingSettings } from '../config/env.js';
+import { PaperTradingBot } from '../execution/paper-bot.js';
+import type { PaperPosition, PaperTrade } from '../execution/paper-trading.js';
+import { type Candle, createCandle } from '../market/candle.js';
 import { HistoricalDataProvider } from '../market/historical-data-provider.js';
 import type { MarketDataProvider } from '../market/market-data.js';
-import { createCandle } from '../market/candle.js';
-import { EmaRsiMacdStrategy } from '../strategies/ema-rsi-macd.strategy.js';
 import type { NotificationEvent } from '../notifications/telegram.js';
+import { EmaRsiMacdStrategy } from '../strategies/ema-rsi-macd.strategy.js';
 
-type BotStatus = 'RUNNING' | 'PAUSED' | 'STOPPED';
+/** Upper bound for a synchronous backtest request, to keep the API responsive. */
+export const MAX_BACKTEST_CANDLES = 10_000;
 
 export interface ApiServerDependencies {
-  notifier?: { notify(event: NotificationEvent): Promise<void> };
+  bot?: PaperTradingBot;
+  /** Fastify logger options; silent by default so tests stay quiet. */
+  logger?: boolean | { level: string };
   marketDataProvider?: MarketDataProvider;
-  paperTradingEngine?: PaperTradingEngine;
+  notifier?: { notify(event: NotificationEvent): Promise<void> };
+  settings?: TradingSettings;
 }
 
 const candleSchema = z
@@ -31,7 +39,7 @@ const candleSchema = z
 
 const backtestSchema = z
   .object({
-    candles: z.array(candleSchema),
+    candles: z.array(candleSchema).max(MAX_BACKTEST_CANDLES),
     symbol: z.string().trim().min(1),
     timeframe: z.string().trim().min(1),
   })
@@ -41,63 +49,95 @@ const marketParamsSchema = z.object({ symbol: z.string().trim().min(1) });
 const marketQuerySchema = z.object({ timeframe: z.string().trim().min(1).default('1h') });
 
 export function createApiServer(dependencies: ApiServerDependencies = {}): FastifyInstance {
-  const app = Fastify({ logger: { level: 'silent' } });
+  const app = Fastify({
+    // Each backtest candle is ~150 bytes of JSON; leave headroom for the maximum.
+    bodyLimit: 4 * 1024 * 1024,
+    logger: dependencies.logger ?? { level: 'silent' },
+  });
+  const settings = dependencies.settings ?? defaultTradingSettings;
   const marketDataProvider = dependencies.marketDataProvider ?? new HistoricalDataProvider([]);
-  const paper =
-    dependencies.paperTradingEngine ??
-    new PaperTradingEngine({ feeRate: '0.001', initialBalance: '1000' });
-  let botStatus: BotStatus = 'STOPPED';
-  const notify = async (event: NotificationEvent): Promise<void> => {
-    try {
-      await dependencies.notifier?.notify(event);
-    } catch {
-      app.log.warn({ event: 'NOTIFICATION_FAILED' }, 'Telegram notification failed');
-    }
+  const bot =
+    dependencies.bot ??
+    new PaperTradingBot({
+      settings,
+      strategy: new EmaRsiMacdStrategy(),
+      symbol: defaultMarket.symbol,
+      timeframe: defaultMarket.timeframe,
+    });
+
+  // Notifications must never delay or fail a control request.
+  const notify = (event: NotificationEvent): void => {
+    void dependencies.notifier?.notify(event).catch((error: unknown) => {
+      app.log.warn({ err: error, event: 'NOTIFICATION_FAILED' }, 'Telegram notification failed');
+    });
   };
 
-  app.get('/api/status', () => ({ mode: 'paper', status: botStatus }));
-  app.get('/api/balance', () => ({ balance: paper.balance.toString() }));
+  const statusBody = () => {
+    const signal = bot.lastSignal;
+    return {
+      mode: 'paper' as const,
+      signal:
+        signal === undefined
+          ? null
+          : {
+              action: signal.action,
+              reason: signal.metadata.reason,
+              timestamp: signal.timestamp.toISOString(),
+            },
+      status: bot.status,
+      symbol: bot.symbol,
+      timeframe: bot.timeframe,
+    };
+  };
+
+  app.get('/api/status', statusBody);
+  app.get('/api/balance', () => ({
+    balance: bot.paper.balance.toString(),
+    equity: bot.equity.toString(),
+  }));
   app.get('/api/positions', () =>
-    paper.position === undefined ? [] : [serializePosition(paper.position)],
+    bot.paper.position === undefined ? [] : [serializePosition(bot.paper.position)],
   );
-  app.get('/api/trades', () => paper.trades.map(serializeTrade));
-  app.get('/api/performance', () => serializeMetrics(calculatePerformanceMetrics(paper.trades)));
+  app.get('/api/trades', () => bot.paper.trades.map(serializeTrade));
+  app.get('/api/performance', () => ({
+    ...serializeMetrics(calculatePerformanceMetrics(bot.paper.trades)),
+    maxDrawdown: bot.maxDrawdown.toString(),
+    maxDrawdownPercent: calculateMaximumDrawdownPercent(bot.equityHistory).toString(),
+  }));
 
   app.get('/api/market/:symbol', async (request, reply) => {
     const params = marketParamsSchema.safeParse(request.params);
     const query = marketQuerySchema.safeParse(request.query);
     if (!params.success || !query.success) return validationError(reply);
 
-    const candles = await marketDataProvider.getCandles({
-      symbol: params.data.symbol,
-      timeframe: query.data.timeframe,
-    });
-    return candles.map((candle) => ({
-      close: candle.close.toString(),
-      high: candle.high.toString(),
-      low: candle.low.toString(),
-      open: candle.open.toString(),
-      symbol: candle.symbol,
-      timeframe: candle.timeframe,
-      timestamp: candle.timestamp.toISOString(),
-      volume: candle.volume.toString(),
-    }));
+    const { symbol } = params.data;
+    const { timeframe } = query.data;
+    // The bot already holds the latest candles for its own market.
+    if (symbol === bot.symbol && timeframe === bot.timeframe && bot.history.length > 0) {
+      return bot.history.map(serializeCandle);
+    }
+    try {
+      return (await marketDataProvider.getCandles({ symbol, timeframe })).map(serializeCandle);
+    } catch (error) {
+      request.log.warn({ err: error, event: 'MARKET_DATA_FAILED' }, 'Market data unavailable');
+      return reply.status(503).send({ error: 'MARKET_DATA_UNAVAILABLE' });
+    }
   });
 
-  app.post('/api/bot/start', async () => {
-    botStatus = 'RUNNING';
-    await notify('BOT_STARTED');
-    return { mode: 'paper', status: botStatus };
+  app.post('/api/bot/start', () => {
+    bot.start();
+    notify('BOT_STARTED');
+    return statusBody();
   });
-  app.post('/api/bot/pause', async () => {
-    botStatus = 'PAUSED';
-    await notify('BOT_PAUSED');
-    return { mode: 'paper', status: botStatus };
+  app.post('/api/bot/pause', () => {
+    bot.pause();
+    notify('BOT_PAUSED');
+    return statusBody();
   });
-  app.post('/api/bot/stop', async () => {
-    botStatus = 'STOPPED';
-    await notify('BOT_STOPPED');
-    return { mode: 'paper', status: botStatus };
+  app.post('/api/bot/stop', () => {
+    bot.stop();
+    notify('BOT_STOPPED');
+    return statusBody();
   });
 
   app.post('/api/backtest', async (request, reply) => {
@@ -113,20 +153,15 @@ export function createApiServer(dependencies: ApiServerDependencies = {}): Fasti
           timestamp: new Date(candle.timestamp),
         }),
       );
-      const result = new BacktestEngine(new EmaRsiMacdStrategy(), {
-        feeRate: '0.001',
-        initialBalance: '1000',
-        maxOpenPositions: 1,
-        riskPerTrade: '0.01',
-        riskReward: '2',
-        stopLossPercentage: '0.02',
-      }).run(candles);
+      const result = new BacktestEngine(new EmaRsiMacdStrategy(), settings).run(candles);
 
       return {
         finalBalance: result.finalBalance.toString(),
         initialBalance: result.initialBalance.toString(),
         maxDrawdown: result.maxDrawdown.toString(),
+        maxDrawdownPercent: result.maxDrawdownPercent.toString(),
         metrics: serializeMetrics(result.metrics),
+        totalReturnPercent: result.totalReturnPercent.toString(),
         trades: result.trades.map(serializeTrade),
       };
     } catch {
@@ -141,7 +176,20 @@ function validationError(reply: FastifyReply) {
   return reply.status(400).send({ error: 'VALIDATION_ERROR' });
 }
 
-function serializePosition(position: NonNullable<PaperTradingEngine['position']>) {
+function serializeCandle(candle: Candle) {
+  return {
+    close: candle.close.toString(),
+    high: candle.high.toString(),
+    low: candle.low.toString(),
+    open: candle.open.toString(),
+    symbol: candle.symbol,
+    timeframe: candle.timeframe,
+    timestamp: candle.timestamp.toISOString(),
+    volume: candle.volume.toString(),
+  };
+}
+
+function serializePosition(position: PaperPosition) {
   return {
     entryPrice: position.entryPrice.toString(),
     id: position.id,
@@ -153,7 +201,7 @@ function serializePosition(position: NonNullable<PaperTradingEngine['position']>
   };
 }
 
-function serializeTrade(trade: PaperTradingEngine['trades'][number]) {
+function serializeTrade(trade: PaperTrade) {
   return {
     entryPrice: trade.entryPrice.toString(),
     entryTime: trade.entryTime.toISOString(),
@@ -178,7 +226,7 @@ function serializeMetrics(metrics: ReturnType<typeof calculatePerformanceMetrics
     grossProfit: metrics.grossProfit.toString(),
     losingTrades: metrics.losingTrades,
     netPnl: metrics.netPnl.toString(),
-    profitFactor: metrics.profitFactor?.toString(),
+    profitFactor: metrics.profitFactor?.toString() ?? null,
     totalTrades: metrics.totalTrades,
     winRate: metrics.winRate.toString(),
     winningTrades: metrics.winningTrades,
