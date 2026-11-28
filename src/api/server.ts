@@ -8,10 +8,12 @@ import { HistoricalDataProvider } from '../market/historical-data-provider.js';
 import type { MarketDataProvider } from '../market/market-data.js';
 import { createCandle } from '../market/candle.js';
 import { EmaRsiMacdStrategy } from '../strategies/ema-rsi-macd.strategy.js';
+import type { NotificationEvent } from '../notifications/telegram.js';
 
 type BotStatus = 'RUNNING' | 'PAUSED' | 'STOPPED';
 
 export interface ApiServerDependencies {
+  notifier?: { notify(event: NotificationEvent): Promise<void> };
   marketDataProvider?: MarketDataProvider;
   paperTradingEngine?: PaperTradingEngine;
 }
@@ -45,6 +47,13 @@ export function createApiServer(dependencies: ApiServerDependencies = {}): Fasti
     dependencies.paperTradingEngine ??
     new PaperTradingEngine({ feeRate: '0.001', initialBalance: '1000' });
   let botStatus: BotStatus = 'STOPPED';
+  const notify = async (event: NotificationEvent): Promise<void> => {
+    try {
+      await dependencies.notifier?.notify(event);
+    } catch {
+      app.log.warn({ event: 'NOTIFICATION_FAILED' }, 'Telegram notification failed');
+    }
+  };
 
   app.get('/api/status', () => ({ mode: 'paper', status: botStatus }));
   app.get('/api/balance', () => ({ balance: paper.balance.toString() }));
@@ -75,16 +84,19 @@ export function createApiServer(dependencies: ApiServerDependencies = {}): Fasti
     }));
   });
 
-  app.post('/api/bot/start', () => {
+  app.post('/api/bot/start', async () => {
     botStatus = 'RUNNING';
+    await notify('BOT_STARTED');
     return { mode: 'paper', status: botStatus };
   });
-  app.post('/api/bot/pause', () => {
+  app.post('/api/bot/pause', async () => {
     botStatus = 'PAUSED';
+    await notify('BOT_PAUSED');
     return { mode: 'paper', status: botStatus };
   });
-  app.post('/api/bot/stop', () => {
+  app.post('/api/bot/stop', async () => {
     botStatus = 'STOPPED';
+    await notify('BOT_STOPPED');
     return { mode: 'paper', status: botStatus };
   });
 

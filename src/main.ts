@@ -1,4 +1,6 @@
 import pino from 'pino';
+import 'dotenv/config';
+import { TelegramNotifier } from './notifications/telegram.js';
 
 import { createApiServer } from './api/server.js';
 import { getRuntimeMode } from './runtime-mode.js';
@@ -13,7 +15,7 @@ async function main(): Promise<void> {
     throw new Error('PORT must be a valid TCP port.');
   }
 
-  const app = createApiServer();
+  const app = createApiServer({ notifier: new TelegramNotifier(process.env) });
   await app.listen({ host: '127.0.0.1', port });
   logger.info(
     { event: 'API_STARTED', mode: getRuntimeMode(), port },
