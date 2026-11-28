@@ -15,7 +15,7 @@ export interface DashboardApi {
 }
 
 export interface DashboardData {
-  balance: { balance: string };
+  balance: { balance: string; equity: string };
   market: CandleDto[];
   performance: PerformanceDto;
   positions: PositionDto[];
@@ -23,13 +23,23 @@ export interface DashboardData {
   trades: TradeDto[];
 }
 
+export interface SignalDto {
+  action: 'BUY' | 'SELL' | 'HOLD';
+  reason?: string;
+  timestamp: string;
+}
+
 export interface BotStatus {
   mode: 'paper';
+  signal: SignalDto | null;
   status: 'RUNNING' | 'PAUSED' | 'STOPPED';
+  symbol: string;
+  timeframe: string;
 }
 
 export interface PerformanceDto {
   maxDrawdown: string;
+  maxDrawdownPercent: string;
   netPnl: string;
   totalTrades: number;
   winRate: string;
@@ -58,15 +68,16 @@ export interface TradeDto {
 export function createDashboardApi(baseUrl = '/api'): DashboardApi {
   return {
     async getDashboard(): Promise<DashboardData> {
-      const [status, balance, positions, trades, performance, market] = await Promise.all([
-        request<BotStatus>(`${baseUrl}/status`),
+      const status = await request<BotStatus>(`${baseUrl}/status`);
+      const market = `${baseUrl}/market/${encodeURIComponent(status.symbol)}?timeframe=${encodeURIComponent(status.timeframe)}`;
+      const [balance, positions, trades, performance, candles] = await Promise.all([
         request<DashboardData['balance']>(`${baseUrl}/balance`),
         request<PositionDto[]>(`${baseUrl}/positions`),
         request<TradeDto[]>(`${baseUrl}/trades`),
         request<PerformanceDto>(`${baseUrl}/performance`),
-        request<CandleDto[]>(`${baseUrl}/market/BTCUSDT?timeframe=1h`),
+        request<CandleDto[]>(market),
       ]);
-      return { balance, market, performance, positions, status, trades };
+      return { balance, market: candles, performance, positions, status, trades };
     },
     setBotState: (action) => request<BotStatus>(`${baseUrl}/bot/${action}`, { method: 'POST' }),
   };
