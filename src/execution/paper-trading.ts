@@ -176,21 +176,30 @@ export class PaperTradingEngine {
     }
 
     // With only OHLC data, an intrabar order is unknowable; stop-first is conservative.
+    // A gap through a protective price fills at the open, which is where a real
+    // stop or limit order would have executed.
     if (candle.low.lte(position.stopLoss)) {
       return this.closePosition({
-        price: position.stopLoss,
+        price: Decimal.min(candle.open, position.stopLoss),
         reason: 'STOP_LOSS',
         timestamp: candle.timestamp,
       });
     }
     if (candle.high.gte(position.takeProfit)) {
       return this.closePosition({
-        price: position.takeProfit,
+        price: Decimal.max(candle.open, position.takeProfit),
         reason: 'TAKE_PROFIT',
         timestamp: candle.timestamp,
       });
     }
     return undefined;
+  }
+
+  /** Mark-to-market equity: free balance plus the open position valued at `markPrice`. */
+  public equity(markPrice: Decimal.Value): Decimal {
+    const position = this.activePosition;
+    if (position === undefined) return this.availableBalance;
+    return this.availableBalance.plus(position.quantity.mul(markPrice));
   }
 
   private createId(prefix: string): string {
