@@ -1,7 +1,7 @@
 # Telegram notifications
 
 The optional notifier sends fixed `[PAPER]` lifecycle alerts for Start, Pause and Stop.
-It is disabled by default. In your local `.env`, set `TELEGRAM_ENABLED=true`,
+It is disabled by default. In your local `.env.development`, set `TELEGRAM_ENABLED=true`,
 `TELEGRAM_BOT_TOKEN` and the numeric `TELEGRAM_CHAT_ID` for your destination chat.
 Start a conversation with your Telegram bot before using private-chat notifications.
 Restart the backend after changing these settings.

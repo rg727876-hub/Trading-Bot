@@ -26,9 +26,10 @@ The project is in its bootstrap phase. Its default and only execution mode is `p
 npm install
 ```
 
-Copy `.env.example` to `.env` before configuring local development. Do not commit `.env` files or database credentials.
-
 ## Environments
+
+No `.env` file, not even an example, is versioned. Create `.env.development` and/or `.env.test`
+locally (both are git-ignored) with the variables below.
 
 Only two environments are accepted:
 
@@ -36,8 +37,27 @@ Only two environments are accepted:
 - `test` uses the database identity `trading-bot-test`.
 
 The configuration validator rejects a mismatch, so a test run cannot be configured with the
-development database name. Start from `.env.development.example` or `.env.test.example` and keep
-the resulting `.env.development` and `.env.test` files local.
+development database name.
+
+| Variable                  | Required | Default | Description                                         |
+| ------------------------- | -------- | ------- | --------------------------------------------------- |
+| `NODE_ENV`                | yes      | —       | `development` or `test`                             |
+| `TRADING_MODE`            | yes      | —       | Must be `paper`                                     |
+| `DATABASE_NAME`           | yes      | —       | `trading-bot-dev` or `trading-bot-test`             |
+| `DATABASE_URL`            | yes      | —       | PostgreSQL connection string                        |
+| `PORT`                    | no       | `3000`  | API port (binds to `127.0.0.1`)                     |
+| `PAPER_INITIAL_BALANCE`   | no       | `1000`  | Virtual starting balance                            |
+| `PAPER_FEE_RATE`          | no       | `0.001` | Fee per side (0.1 %)                                |
+| `RISK_PER_TRADE`          | no       | `0.01`  | Fraction of capital risked per trade                |
+| `RISK_REWARD`             | no       | `2`     | Take-profit distance as a multiple of the risk      |
+| `STOP_LOSS_PERCENTAGE`    | no       | `0.02`  | Fixed stop distance from entry                      |
+| `MARKET_SYMBOL`           | no       | `BTCUSDT` | Symbol shown and traded by the paper bot          |
+| `MARKET_TIMEFRAME`        | no       | `1h`    | Candle timeframe                                    |
+| `TELEGRAM_ENABLED`        | no       | `false` | See [docs/telegram.md](docs/telegram.md)            |
+| `TELEGRAM_BOT_TOKEN`      | no       | —       | Required when Telegram is enabled                   |
+| `TELEGRAM_CHAT_ID`        | no       | —       | Required when Telegram is enabled                   |
+
+Never commit `.env*` files or database credentials.
 
 ## Scripts
 

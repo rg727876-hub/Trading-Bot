@@ -56,6 +56,51 @@ describe('parseEnvironment', () => {
     );
   });
 
+  it('applies safe defaults for server, trading and market settings', () => {
+    expect(parseEnvironment(developmentEnvironment)).toMatchObject({
+      market: { dataSource: 'none', pollSeconds: 60, symbol: 'BTCUSDT', timeframe: '1h' },
+      server: { port: 3000 },
+      trading: {
+        feeRate: '0.001',
+        initialBalance: '1000',
+        maxOpenPositions: 1,
+        riskPerTrade: '0.01',
+        riskReward: '2',
+        stopLossPercentage: '0.02',
+      },
+    });
+  });
+
+  it('reads trading and market settings from the environment', () => {
+    const config = parseEnvironment({
+      ...developmentEnvironment,
+      MARKET_DATA_SOURCE: 'binance',
+      MARKET_SYMBOL: 'ETHUSDT',
+      MARKET_TIMEFRAME: '15m',
+      PAPER_INITIAL_BALANCE: '5000',
+      PORT: '8080',
+      RISK_PER_TRADE: '0.005',
+    });
+
+    expect(config.market).toMatchObject({ dataSource: 'binance', symbol: 'ETHUSDT' });
+    expect(config.server.port).toBe(8080);
+    expect(config.trading).toMatchObject({ initialBalance: '5000', riskPerTrade: '0.005' });
+  });
+
+  it.each([
+    ['PORT', '70000'],
+    ['PAPER_INITIAL_BALANCE', '-1'],
+    ['PAPER_FEE_RATE', 'abc'],
+    ['RISK_PER_TRADE', '1.5'],
+    ['STOP_LOSS_PERCENTAGE', '1'],
+    ['MARKET_DATA_SOURCE', 'exchange'],
+    ['MARKET_TIMEFRAME', '7m'],
+  ])('rejects an invalid %s', (name, value) => {
+    expect(() => parseEnvironment({ ...developmentEnvironment, [name]: value })).toThrow(
+      ConfigValidationError,
+    );
+  });
+
   it('rejects an invalid database URL', () => {
     expect(() =>
       parseEnvironment({ ...developmentEnvironment, DATABASE_URL: 'not-a-url' }),
