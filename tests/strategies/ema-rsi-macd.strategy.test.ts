@@ -25,7 +25,7 @@ describe('EmaRsiMacdStrategy', () => {
 
   it('returns BUY when EMA, RSI, and MACD conditions are bullish', () => {
     const signal = strategy.evaluate(
-      candlesFromCloses(Array.from({ length: 60 }, (_, index) => 100 + index)),
+      candlesFromCloses(Array.from({ length: 120 }, (_, index) => 100 + index + index ** 2 / 50)),
     );
 
     expect(signal.action).toBe('BUY');
@@ -34,14 +34,14 @@ describe('EmaRsiMacdStrategy', () => {
 
   it('returns SELL when EMA20 falls below EMA50', () => {
     const signal = strategy.evaluate(
-      candlesFromCloses(Array.from({ length: 60 }, (_, index) => 200 - index)),
+      candlesFromCloses(Array.from({ length: 120 }, (_, index) => 200 - index)),
     );
 
     expect(signal.action).toBe('SELL');
   });
 
   it('returns HOLD for a neutral market', () => {
-    const signal = strategy.evaluate(candlesFromCloses(Array.from({ length: 60 }, () => 100)));
+    const signal = strategy.evaluate(candlesFromCloses(Array.from({ length: 120 }, () => 100)));
 
     expect(signal.action).toBe('HOLD');
   });
@@ -52,6 +52,29 @@ describe('EmaRsiMacdStrategy', () => {
     expect(signal).toMatchObject({
       action: 'HOLD',
       metadata: { reason: 'INSUFFICIENT_DATA' },
+    });
+  });
+
+  it('evaluateSeries matches evaluate on every prefix (no look-ahead)', () => {
+    const closes = Array.from(
+      { length: 120 },
+      (_, index) => 100 + 10 * Math.sin(index / 7) + index * 0.1,
+    );
+    const candles = candlesFromCloses(closes);
+
+    const series = strategy.evaluateSeries(candles);
+
+    expect(series).toHaveLength(candles.length);
+    for (let index = 0; index < candles.length; index += 1) {
+      expect(series[index]).toEqual(strategy.evaluate(candles.slice(0, index + 1)));
+    }
+  });
+
+  it('requires at least 100 candles so the slow EMA has converged', () => {
+    const rising = Array.from({ length: 99 }, (_, index) => 100 + index);
+
+    expect(strategy.evaluate(candlesFromCloses(rising)).metadata).toEqual({
+      reason: 'INSUFFICIENT_DATA',
     });
   });
 

@@ -8,9 +8,9 @@ import { calculateRsi } from './rsi.js';
 
 export interface IndicatorSnapshot {
   atr14: Array<Decimal | undefined>;
-  ema20: Decimal[];
-  ema50: Decimal[];
-  macd: MacdValue[];
+  ema20: Array<Decimal | undefined>;
+  ema50: Array<Decimal | undefined>;
+  macd: Array<MacdValue | undefined>;
   rsi14: Array<Decimal | undefined>;
 }
 

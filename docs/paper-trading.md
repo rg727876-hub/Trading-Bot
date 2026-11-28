@@ -15,4 +15,8 @@ NO_POSITION → SIGNAL_DETECTED → RISK_VALIDATION → OPENING → OPEN → CLO
 
 `processCandle` closes an open position at stop loss or take profit. OHLC data cannot reveal which
 threshold occurred first inside a candle; if both are touched, the engine selects stop loss first
-as the conservative simulation assumption.
+as the conservative simulation assumption. When a candle opens beyond a protective price (a gap),
+the exit fills at the open, as a real stop or limit order would.
+
+`equity(markPrice)` returns the free balance plus the open position valued at `markPrice`.
+See [live-paper-bot.md](live-paper-bot.md) for the loop that drives this engine with live candles.

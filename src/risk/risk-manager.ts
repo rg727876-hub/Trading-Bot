@@ -1,5 +1,7 @@
 import { Decimal } from 'decimal.js';
 
+import { riskPerUnit } from './position-sizing.js';
+
 export type BotStatus = 'RUNNING' | 'PAUSED' | 'STOPPED';
 export type RiskRejectionReason =
   | 'INVALID_SIGNAL'
@@ -11,6 +13,8 @@ export type RiskRejectionReason =
   | 'RISK_LIMIT_EXCEEDED';
 
 export interface RiskManagerConfig {
+  /** Fee per side, applied to the balance check and the risk limit. Defaults to 0. */
+  feeRate?: Decimal.Value;
   maxOpenPositions: number;
   riskPerTrade: Decimal.Value;
 }
@@ -30,6 +34,7 @@ export type RiskValidationResult =
 
 /** Validates a proposed paper-trading entry before any execution is attempted. */
 export class RiskManager {
+  private readonly feeRate: Decimal;
   private readonly maxOpenPositions: number;
   private readonly riskPerTrade: Decimal;
 
@@ -40,9 +45,11 @@ export class RiskManager {
 
     try {
       this.riskPerTrade = new Decimal(config.riskPerTrade);
+      this.feeRate = new Decimal(config.feeRate ?? 0);
     } catch {
-      throw new Error('riskPerTrade must be a valid decimal.');
+      throw new Error('riskPerTrade and feeRate must be valid decimals.');
     }
+    if (this.feeRate.lt(0)) throw new Error('feeRate cannot be negative.');
     if (this.riskPerTrade.lt(0) || this.riskPerTrade.gt(1)) {
       throw new Error('riskPerTrade must be between zero and one.');
     }
@@ -67,12 +74,13 @@ export class RiskManager {
     const { availableBalance, entryPrice, quantity, stopLoss } = values;
     if (quantity.lte(0)) return { approved: false, reason: 'INVALID_QUANTITY' };
     if (stopLoss.gte(entryPrice)) return { approved: false, reason: 'INVALID_PRICE' };
-    if (quantity.mul(entryPrice).gt(availableBalance)) {
+    const notional = quantity.mul(entryPrice);
+    if (notional.plus(notional.mul(this.feeRate)).gt(availableBalance)) {
       return { approved: false, reason: 'INSUFFICIENT_BALANCE' };
     }
 
     const maximumLoss = availableBalance.mul(this.riskPerTrade);
-    const proposedLoss = quantity.mul(entryPrice.minus(stopLoss));
+    const proposedLoss = quantity.mul(riskPerUnit(entryPrice, stopLoss, this.feeRate));
     if (proposedLoss.gt(maximumLoss)) return { approved: false, reason: 'RISK_LIMIT_EXCEEDED' };
 
     return { approved: true };

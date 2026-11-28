@@ -29,4 +29,28 @@ describe('RiskManager', () => {
   ])('rejects %s', (reason, changes) => {
     expect(manager.validate({ ...validRequest, ...changes })).toEqual({ approved: false, reason });
   });
+
+  it('includes the entry fee in the balance check', () => {
+    const withFees = new RiskManager({ feeRate: '0.01', maxOpenPositions: 1, riskPerTrade: '1' });
+
+    // 10 × 100 = 1000 fits without fees, but 1000 + 1% fee does not.
+    expect(withFees.validate({ ...validRequest, quantity: '10' })).toEqual({
+      approved: false,
+      reason: 'INSUFFICIENT_BALANCE',
+    });
+  });
+
+  it('includes round-trip fees in the risk limit', () => {
+    const withFees = new RiskManager({
+      feeRate: '0.001',
+      maxOpenPositions: 1,
+      riskPerTrade: '0.01',
+    });
+
+    // Without fees 2 units risk exactly 10; with fees they risk 10.39.
+    expect(withFees.validate(validRequest)).toEqual({
+      approved: false,
+      reason: 'RISK_LIMIT_EXCEEDED',
+    });
+  });
 });

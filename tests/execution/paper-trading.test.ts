@@ -26,6 +26,18 @@ const candle = (low: string, high: string, close: string) =>
     volume: '1',
   });
 
+const gapCandle = (open: string, low: string, high: string, close: string) =>
+  createCandle({
+    close,
+    high,
+    low,
+    open,
+    symbol: 'BTCUSDT',
+    timeframe: '1h',
+    timestamp: new Date('2026-01-01T01:00:00.000Z'),
+    volume: '1',
+  });
+
 describe('PaperTradingEngine', () => {
   it('opens a valid BUY and reserves virtual balance plus entry fee', () => {
     const paper = engine();
@@ -102,5 +114,33 @@ describe('PaperTradingEngine', () => {
     paper.openPosition(buyOrder);
 
     expect(paper.processCandle(candle('94', '111', '100'))?.exitReason).toBe('STOP_LOSS');
+  });
+
+  it('fills a gap-down stop at the open price, not at the stop', () => {
+    const paper = engine();
+    paper.openPosition(buyOrder);
+
+    const trade = paper.processCandle(gapCandle('90', '89', '92', '91'));
+
+    expect(trade?.exitReason).toBe('STOP_LOSS');
+    expect(trade?.exitPrice.toString()).toBe('90');
+  });
+
+  it('fills a gap-up take profit at the open price', () => {
+    const paper = engine();
+    paper.openPosition(buyOrder);
+
+    const trade = paper.processCandle(gapCandle('115', '114', '116', '115'));
+
+    expect(trade?.exitReason).toBe('TAKE_PROFIT');
+    expect(trade?.exitPrice.toString()).toBe('115');
+  });
+
+  it('values equity as balance plus the open position at a mark price', () => {
+    const paper = engine();
+    paper.openPosition(buyOrder);
+
+    expect(paper.equity('105').toString()).toBe('1004.9');
+    expect(engine().equity('105').toString()).toBe('1000');
   });
 });

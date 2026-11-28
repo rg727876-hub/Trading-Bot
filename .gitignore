@@ -1,11 +1,9 @@
+# Archivos de entorno: nunca se versionan (incluye ejemplos)
 .env
 .env.*
-!.env.example
-!.env.development.example
-!.env.test.example
+
 node_modules/
 dist/
 coverage/
 logs/
 *.log
-node_modules

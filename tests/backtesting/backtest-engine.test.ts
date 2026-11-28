@@ -57,6 +57,60 @@ describe('BacktestEngine', () => {
     expect(result.finalBalance.toString()).toBe('990');
   });
 
+  it('checks protective prices on the same candle the position is opened', () => {
+    const result = new BacktestEngine(new RecordingStrategy(), config).run([
+      candle(0),
+      candle(1, 100, 90, 101),
+    ]);
+
+    expect(result.trades[0]).toMatchObject({ exitReason: 'STOP_LOSS' });
+    expect(result.trades[0]?.exitTime).toEqual(new Date(Date.UTC(2026, 0, 1, 1)));
+  });
+
+  it('caps the position to what the balance can pay, fees included', () => {
+    const result = new BacktestEngine(new RecordingStrategy(), {
+      ...config,
+      feeRate: '0.001',
+      stopLossPercentage: '0.001',
+    }).run([candle(0), candle(1), candle(2)]);
+
+    const trade = result.trades[0];
+    expect(trade).toBeDefined();
+    const cost = trade!.quantity.mul(trade!.entryPrice).mul('1.001');
+    expect(cost.lte(1000)).toBe(true);
+    expect(cost.gt(999)).toBe(true);
+  });
+
+  it('uses a precomputed signal series when the strategy provides one', () => {
+    const evaluated: number[] = [];
+    const strategy: Strategy = {
+      evaluate: () => {
+        throw new Error('evaluate should not be called');
+      },
+      evaluateSeries: (candles) =>
+        candles.map((item, index) => {
+          evaluated.push(index);
+          return { action: 'HOLD', metadata: {}, symbol: item.symbol, timestamp: item.timestamp };
+        }),
+    };
+
+    const result = new BacktestEngine(strategy, config).run([candle(0), candle(1), candle(2)]);
+
+    expect(result.trades).toEqual([]);
+    expect(evaluated).toEqual([0, 1, 2]);
+  });
+
+  it('reports total return and peak-to-trough drawdown as percentages', () => {
+    const result = new BacktestEngine(new RecordingStrategy(), config).run([
+      candle(0),
+      candle(1, 100),
+      candle(2, 96, 94, 97),
+    ]);
+
+    expect(result.totalReturnPercent.toString()).toBe('-1');
+    expect(result.maxDrawdownPercent.toString()).toBe('1');
+  });
+
   it('returns an empty result for an empty dataset', () => {
     const result = new BacktestEngine(new RecordingStrategy(), config).run([]);
 
